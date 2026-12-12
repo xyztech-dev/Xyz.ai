@@ -3,7 +3,7 @@ import { register, listCommands } from './registry.js';
 
 const startedAt = Date.now();
 const ORDER = ['General', 'Utility', 'Fun', 'Group', 'Owner'];
-const ICONS = { General: '🌐', Utility: '🧰', Fun: '🎉', Group: '👥', Owner: '👑' };
+const INDENT = '\u2003\u2003\u2003\u2003\u2003';
 
 function uptime(ms) {
   const s = Math.floor(ms / 1000);
@@ -46,7 +46,7 @@ register({
       (groups[cmd.category || 'Other'] ||= []).push(cmd);
     }
 
-    const lines = [
+    const header = [
       '╭━━━━━━━━━━━━━━━━━━━━╮',
       `      ✦ *${config.botName}* ✦`,
       '╰━━━━━━━━━━━━━━━━━━━━╯',
@@ -60,22 +60,21 @@ register({
       `⬡ Day      ⇢ ${day}`,
       `⬡ Time     ⇢ ${time}`,
       `⬡ RAM      ⇢ ${gb(used)}/${gb(os.totalmem())}GB`,
-      '',
-    ];
+    ].join('\n');
 
     const categories = [...ORDER, ...Object.keys(groups).filter((c) => !ORDER.includes(c))];
+    const blocks = [];
+
     for (const cat of categories) {
       const cmds = groups[cat];
       if (!cmds?.length) continue;
-      lines.push(`┏━━ ${ICONS[cat] || '📁'} *${cat.toUpperCase()}*`);
+      const lines = [`⬡ ↳ ${cat.toUpperCase()}`];
       for (const cmd of cmds) {
-        lines.push(`┃ ✣ ${config.prefix}${cmd.name} — ${cmd.description}`);
+        lines.push(`${INDENT}✣ ${config.prefix}${cmd.name}`);
       }
-      lines.push('┗━━━━━━━━━━━━━━━━━━');
-      lines.push('');
+      blocks.push(lines.join('\n'));
     }
 
-    lines.push(`_${config.botName} · try ${config.prefix}ping to test_`);
-    return reply(lines.join('\n'));
+    return reply(`${header}\n\n${blocks.join('\n\n')}`);
   },
 });
