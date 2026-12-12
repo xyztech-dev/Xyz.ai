@@ -25,21 +25,45 @@ function contextOf(msg) {
   );
 }
 
-function unwrapViewOnce(quoted) {
-  if (quoted.viewOnceMessageV2) return quoted.viewOnceMessageV2.message;
-  if (quoted.viewOnceMessageV2Extension) return quoted.viewOnceMessageV2Extension.message;
-  if (quoted.viewOnceMessage) return quoted.viewOnceMessage.message;
-  return null;
+// WhatsApp sometimes wraps view-once media in several layers.
+// Walk through all of them and report whether the media was view-once.
+function unwrapMessage(message = {}) {
+  let m = message;
+  let viewOnce = false;
+
+  for (let i = 0; i < 8 && m; i++) {
+    if (m.viewOnceMessageV2 || m.viewOnceMessageV2Extension || m.viewOnceMessage) {
+      viewOnce = true;
+    }
+    const next =
+      m.viewOnceMessageV2?.message ||
+      m.viewOnceMessageV2Extension?.message ||
+      m.viewOnceMessage?.message ||
+      m.ephemeralMessage?.message ||
+      m.deviceSentMessage?.message ||
+      m.documentWithCaptionMessage?.message;
+    if (!next) break;
+    m = next;
+  }
+
+  const media = m.imageMessage || m.videoMessage || m.audioMessage;
+  if (media?.viewOnce) viewOnce = true;
+
+  return { inner: m, viewOnce };
 }
 
 async function recoverViewOnce(sock, msg) {
   const info = contextOf(msg);
   if (!info.quotedMessage) throw new Error('Reply to a view-once photo, video or voice note.');
 
-  const inner = unwrapViewOnce(info.quotedMessage);
-  if (!inner) throw new Error("That message isn't a view-once message.");
+  const { inner, viewOnce } = unwrapMessage(info.quotedMessage);
 
   const type = inner.imageMessage ? 'image' : inner.videoMessage ? 'video' : inner.audioMessage ? 'audio' : null;
+
+  if (!viewOnce) {
+    const found = Object.keys(info.quotedMessage).join(', ') || 'nothing';
+    throw new Error(`That message isn't a view-once message. (Found: ${found})`);
+  }
   if (!type) throw new Error('Only view-once photos, videos and voice notes are supported.');
 
   const fakeMsg = {
