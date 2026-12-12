@@ -7,11 +7,33 @@ import { numberOf } from '../lib/targets.js';
 
 const silent = pino({ level: 'silent' });
 
+// Keeps a copy of view-once media as it arrives, so .vv can open it later.
+// WhatsApp strips the decryption key from quoted copies, so this is the only reliable source.
+const viewOnceCache = new Map(); // message id -> { key, message, at }
+const CACHE_MS = 60 * 60 * 1000; // keep copies for 1 hour
+const CACHE_MAX = 200;
+
 // Background: automatically view status updates when enabled
 addHook(async (sock, msg) => {
-  if (msg.key.remoteJid !== 'status@broadcast') return;
-  if (msg.key.fromMe || !state.features.statusView) return;
-  await sock.readMessages([msg.key]);
+  if (msg.key.remoteJid === 'status@broadcast') {
+    if (!msg.key.fromMe && state.features.statusView) {
+      await sock.readMessages([msg.key]);
+    }
+    return;
+  }
+
+  const { inner, viewOnce } = unwrapMessage(msg.message);
+  if (!viewOnce) return;
+
+  viewOnceCache.set(msg.key.id, { key: msg.key, message: inner, at: Date.now() });
+
+  const cutoff = Date.now() - CACHE_MS;
+  for (const [id, item] of viewOnceCache) {
+    if (item.at < cutoff) viewOnceCache.delete(id);
+  }
+  if (viewOnceCache.size > CACHE_MAX) {
+    viewOnceCache.delete(viewOnceCache.keys().next().value);
+  }
 });
 
 function contextOf(msg) {
@@ -28,7 +50,7 @@ function contextOf(msg) {
 // WhatsApp sometimes wraps view-once media in several layers.
 // Walk through all of them and report whether the media was view-once.
 function unwrapMessage(message = {}) {
-  let m = message;
+  let m = message || {};
   let viewOnce = false;
 
   for (let i = 0; i < 8 && m; i++) {
@@ -56,30 +78,28 @@ async function recoverViewOnce(sock, msg) {
   const info = contextOf(msg);
   if (!info.quotedMessage) throw new Error('Reply to a view-once photo, video or voice note.');
 
-  const { inner, viewOnce } = unwrapMessage(info.quotedMessage);
-
-  const type = inner.imageMessage ? 'image' : inner.videoMessage ? 'video' : inner.audioMessage ? 'audio' : null;
-
-  if (!viewOnce) {
-    const found = Object.keys(info.quotedMessage).join(', ') || 'nothing';
-    throw new Error(`That message isn't a view-once message. (Found: ${found})`);
+  const saved = viewOnceCache.get(info.stanzaId);
+  if (!saved) {
+    const { viewOnce } = unwrapMessage(info.quotedMessage);
+    if (!viewOnce) {
+      const found = Object.keys(info.quotedMessage).join(', ') || 'nothing';
+      throw new Error(`That message isn't a view-once message. (Found: ${found})`);
+    }
+    throw new Error(
+      "I didn't see this view-once message arrive while I was running, so I can't open it. Ask them to send it again, then reply to the new one."
+    );
   }
+
+  const { inner } = unwrapMessage(saved.message);
+  const type = inner.imageMessage ? 'image' : inner.videoMessage ? 'video' : inner.audioMessage ? 'audio' : null;
   if (!type) throw new Error('Only view-once photos, videos and voice notes are supported.');
 
-  const fakeMsg = {
-    key: {
-      remoteJid: msg.key.remoteJid,
-      id: info.stanzaId,
-      participant: info.participant,
-      fromMe: false,
-    },
-    message: inner,
-  };
-
-  const buffer = await downloadMediaMessage(fakeMsg, 'buffer', {}, {
-    logger: silent,
-    reuploadRequest: sock.updateMediaMessage,
-  });
+  const buffer = await downloadMediaMessage(
+    { key: saved.key, message: inner },
+    'buffer',
+    {},
+    { logger: silent, reuploadRequest: sock.updateMediaMessage }
+  );
   return { type, buffer, media: inner[`${type}Message`] };
 }
 
